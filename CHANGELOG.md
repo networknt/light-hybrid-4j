@@ -1,5 +1,12 @@
 # Change Log
 
+## [2.4.2](https://github.com/networknt/light-hybrid-4j/tree/2.4.2) (2026-12-11)
+
+**Commits:**
+
+- upgrade to version 2.4.2 before release in patch branch ([668a8d2](https://github.com/networknt/light-hybrid-4j/commit/668a8d2a761b3ae0012dfa5f24b3e4fe5ebc1ca0)) (by Steve Hu)
+- upgrade jackson to 2.22.4 from 2.22.3 ([00860c7](https://github.com/networknt/light-hybrid-4j/commit/00860c7cc0b2dc7571ce28ecccce084930ff8efb)) (by Steve Hu)
+
 ## [2.4.1](https://github.com/networknt/light-hybrid-4j/tree/2.4.1) (2026-10-11)
 
 **Commits:**
