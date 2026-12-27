@@ -1,5 +1,9 @@
 # Change Log
 
+## Unreleased
+
+- Hybrid JWT and access control now match `skipPathPrefixes` on whole segments. `/health` covers `/health` and `/health/live` but excludes `/health-admin`. A trailing slash matches descendants only. Blank entries are ignored. Access control denies unresolved endpoints with HTTP 403 (`ERR10098`). **Before upgrading**, configure explicit skips for any intended sibling paths and include `ERR10098` in custom `status.yml` files.
+
 ## [2.4.1](https://github.com/networknt/light-hybrid-4j/tree/2.4.1) (2026-10-11)
 
 **Commits:**
