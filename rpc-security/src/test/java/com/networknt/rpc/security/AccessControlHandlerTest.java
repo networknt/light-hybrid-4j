@@ -2,6 +2,8 @@ package com.networknt.rpc.security;
 
 import com.networknt.access.AccessControlConfig;
 import com.networknt.config.Config;
+import com.networknt.http.HttpMethod;
+import com.networknt.httpstring.AttachmentConstants;
 import com.networknt.security.SecurityConfig;
 import com.networknt.rule.Rule;
 import com.networknt.rule.RuleExecutor;
@@ -14,6 +16,7 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.io.ByteArrayInputStream;
 import java.nio.ByteBuffer;
 import java.util.Collections;
 import java.util.HashMap;
@@ -216,5 +219,48 @@ public class AccessControlHandlerTest {
             @Override public boolean isRequestTrailerFieldsSupported() { return false; }
             @Override public org.xnio.ChannelListener.Setter<? extends org.xnio.channels.ConnectedChannel> getCloseSetter() { return null; }
         };
+    }
+
+    @Test
+    void preservesBodyTypesForAccessRules() {
+        var handler = new AccessControlHandler();
+        for (var method : List.of(HttpMethod.POST, HttpMethod.PUT, HttpMethod.PATCH)) {
+            var request = new HttpServerExchange(createDummyConnection());
+            var payload = new HashMap<String, Object>();
+            handler.addBodyData(request, method, payload);
+            Assertions.assertFalse(payload.containsKey("requestBody"));
+            for (Object body : List.of(Map.of("id", 1), List.of(1), "text", new ByteArrayInputStream(new byte[0]))) {
+                request.putAttachment(AttachmentConstants.REQUEST_BODY, body);
+                handler.addBodyData(request, method, payload);
+                Assertions.assertSame(body, payload.get("requestBody"));
+            }
+        }
+    }
+
+    @Test
+    void rejectsDotSegmentsBeforeSkipping() throws Exception {
+        var rejected = new java.util.ArrayList<String>();
+        var handler = new AccessControlHandler() {
+            @Override
+            public void setExchangeStatus(HttpServerExchange request, String code, Object... args) {
+                rejected.add(code);
+            }
+        };
+        handler.setNext(exchange -> Assertions.fail("Unexpected skip"));
+        var config = AccessControlConfig.load();
+        var saved = config.getSkipPathPrefixes();
+        config.setSkipPathPrefixes(List.of("/health"));
+        try {
+            for (boolean raw : new boolean[]{false, true}) {
+                var request = new HttpServerExchange(null);
+                request.setRequestMethod(io.undertow.util.Methods.GET);
+                request.setRequestPath(raw ? "/health/ok" : "/health/../other");
+                request.setRequestURI(raw ? "/health/%2e%2e/other" : "/health/ok");
+                handler.handleRequest(request);
+            }
+            Assertions.assertEquals(List.of("ERR10099", "ERR10099"), rejected);
+        } finally {
+            config.setSkipPathPrefixes(saved);
+        }
     }
 }

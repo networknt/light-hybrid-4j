@@ -4,6 +4,7 @@ import com.networknt.access.AccessControlConfig;
 import com.networknt.config.JsonMapper;
 import com.networknt.handler.Handler;
 import com.networknt.handler.MiddlewareHandler;
+import com.networknt.handler.RequestPathValidator;
 import com.networknt.http.HttpMethod;
 import com.networknt.httpstring.AttachmentConstants;
 import com.networknt.rule.RuleConstants;
@@ -42,6 +43,10 @@ public class AccessControlHandler implements MiddlewareHandler {
     @Override
     @SuppressWarnings("unchecked")
     public void handleRequest(final HttpServerExchange exchange) throws Exception {
+        if (RequestPathValidator.hasDotSegment(exchange)) {
+            setExchangeStatus(exchange, RequestPathValidator.AMBIGUOUS_REQUEST_PATH);
+            return;
+        }
         AccessControlConfig config = AccessControlConfig.load();
         if (logger.isDebugEnabled()) logger.debug("AccessControlHandler.handleRequest starts.");
         String reqPath = exchange.getRequestPath();
@@ -63,6 +68,8 @@ public class AccessControlHandler implements MiddlewareHandler {
         // get the endpoint to look up and execute the applicable access control rules via RuleExecutor.
         Object value = auditInfo == null ? null : auditInfo.get(Constants.ENDPOINT_STRING);
         if (!(value instanceof String endpoint) || endpoint.isBlank()) {
+            logger.error("Access denied: cannot resolve endpoint for {} {}",
+                    safeLogValue(String.valueOf(exchange.getRequestMethod())), safeLogValue(reqPath));
             setExchangeStatus(exchange, REQUEST_PATH_DENIED);
             return;
         }
@@ -127,17 +134,23 @@ public class AccessControlHandler implements MiddlewareHandler {
      * @param httpMethod - httpMethod for request
      * @param ruleEnginePayload - the payload rule engine requires
      */
-    @SuppressWarnings("unchecked")
     protected void addBodyData(HttpServerExchange exchange, HttpMethod httpMethod, Map<String, Object> ruleEnginePayload) {
         if (httpMethod == HttpMethod.POST || httpMethod == HttpMethod.PUT || httpMethod == HttpMethod.PATCH) {
-            Map<String, Object> bodyMap = (Map<String, Object>) exchange.getAttachment(AttachmentConstants.REQUEST_BODY);
-            if(bodyMap != null) {
-                ruleEnginePayload.put("requestBody", bodyMap);
+            Object body = exchange.getAttachment(AttachmentConstants.REQUEST_BODY);
+            if (body != null) {
+                ruleEnginePayload.put("requestBody", body);
             } else if (logger.isTraceEnabled()) {
                 logger.trace("Could not get body from body handler");
             }
 
         }
+    }
+
+    private static String safeLogValue(String value) {
+        if (value == null) return "<missing>";
+        int query = value.indexOf('?');
+        int end = Math.min(query < 0 ? value.length() : query, 512);
+        return value.substring(0, end).replaceAll("[^!-~]", "_");
     }
 
     protected void next(HttpServerExchange exchange) throws Exception {
