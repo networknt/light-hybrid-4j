@@ -21,6 +21,7 @@ import org.slf4j.LoggerFactory;
 
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 public class AccessControlHandler implements MiddlewareHandler {
@@ -71,6 +72,12 @@ public class AccessControlHandler implements MiddlewareHandler {
             logger.error("Access denied: cannot resolve endpoint for {} {}",
                     safeLogValue(String.valueOf(exchange.getRequestMethod())), safeLogValue(reqPath));
             setExchangeStatus(exchange, REQUEST_PATH_DENIED);
+            return;
+        }
+        Object data = requestData(exchange, auditInfo);
+        if (data != null && !(data instanceof Map<?, ?> || data instanceof List<?>)) {
+            logger.warn("Access denied: unstructured RPC request data");
+            setExchangeStatus(exchange, ACCESS_CONTROL_ERROR, endpoint);
             return;
         }
         this.populateRuleEnginePayload(exchange, auditInfo, ruleEnginePayload);
@@ -124,25 +131,19 @@ public class AccessControlHandler implements MiddlewareHandler {
         this.addBodyData(exchange, httpMethod, ruleEnginePayload);
     }
 
+    private static Object requestData(HttpServerExchange exchange, Map<String, Object> auditInfo) {
+        // Authorize exactly what JsonHandler passes to the service, including explicit null
+        // params. Only custom chains without SchemaHandler use the generic attachment.
+        if (auditInfo != null && auditInfo.containsKey(Constants.HYBRID_SERVICE_DATA)) {
+            return auditInfo.get(Constants.HYBRID_SERVICE_DATA);
+        }
+        return exchange.getAttachment(AttachmentConstants.REQUEST_BODY);
+    }
 
-
-    /**
-     * Grabs body data from request (if it has one defined),
-     * and pushes it into the rule engine payload.
-     *
-     * @param exchange - current exchange
-     * @param httpMethod - httpMethod for request
-     * @param ruleEnginePayload - the payload rule engine requires
-     */
     protected void addBodyData(HttpServerExchange exchange, HttpMethod httpMethod, Map<String, Object> ruleEnginePayload) {
-        if (httpMethod == HttpMethod.POST || httpMethod == HttpMethod.PUT || httpMethod == HttpMethod.PATCH) {
-            Object body = exchange.getAttachment(AttachmentConstants.REQUEST_BODY);
-            if (body != null) {
-                ruleEnginePayload.put("requestBody", body);
-            } else if (logger.isTraceEnabled()) {
-                logger.trace("Could not get body from body handler");
-            }
-
+        Object data = requestData(exchange, exchange.getAttachment(AttachmentConstants.AUDIT_INFO));
+        if (data instanceof Map<?, ?> || data instanceof List<?>) {
+            ruleEnginePayload.put("requestBody", data);
         }
     }
 

@@ -222,19 +222,53 @@ public class AccessControlHandlerTest {
     }
 
     @Test
-    void preservesBodyTypesForAccessRules() {
+    void preservesStructuredAttachmentsForCustomChains() {
         var handler = new AccessControlHandler();
         for (var method : List.of(HttpMethod.POST, HttpMethod.PUT, HttpMethod.PATCH)) {
             var request = new HttpServerExchange(createDummyConnection());
             var payload = new HashMap<String, Object>();
             handler.addBodyData(request, method, payload);
             Assertions.assertFalse(payload.containsKey("requestBody"));
-            for (Object body : List.of(Map.of("id", 1), List.of(1), "text", new ByteArrayInputStream(new byte[0]))) {
+            for (Object body : List.of(Map.of("id", 1), List.of(1))) {
                 request.putAttachment(AttachmentConstants.REQUEST_BODY, body);
                 handler.addBodyData(request, method, payload);
                 Assertions.assertSame(body, payload.get("requestBody"));
             }
         }
+    }
+
+    @Test
+    void explicitNullRpcDataTakesPrecedenceOverTheEnvelope() {
+        var request = new HttpServerExchange(createDummyConnection());
+        var audit = new HashMap<String, Object>();
+        audit.put(Constants.HYBRID_SERVICE_DATA, null);
+        request.putAttachment(AttachmentConstants.AUDIT_INFO, audit);
+        request.putAttachment(AttachmentConstants.REQUEST_BODY, Map.of("blocked", true));
+        var payload = new HashMap<String, Object>();
+        new AccessControlHandler().addBodyData(request, HttpMethod.POST, payload);
+        Assertions.assertFalse(payload.containsKey("requestBody"));
+    }
+
+    @Test
+    void rejectsUnstructuredFallbackWithoutConsumingStreams() throws Exception {
+        var handler = new AccessControlHandler() {
+            @Override
+            public void setExchangeStatus(HttpServerExchange exchange, String code, Object... args) {
+                Assertions.assertEquals("ERR10067", code);
+                exchange.setStatusCode(403);
+            }
+        };
+        handler.setNext(exchange -> Assertions.fail("Unexpected authorization"));
+        var stream = new ByteArrayInputStream(new byte[]{1});
+        for (Object body : List.of("text", stream)) {
+            var request = new HttpServerExchange(createDummyConnection());
+            request.setRequestMethod(new HttpString("POST")).setRequestPath("/api/json");
+            request.putAttachment(AttachmentConstants.AUDIT_INFO, Map.of(Constants.ENDPOINT_STRING, "test/service/check/1"));
+            request.putAttachment(AttachmentConstants.REQUEST_BODY, body);
+            handler.handleRequest(request);
+            Assertions.assertEquals(403, request.getStatusCode());
+        }
+        Assertions.assertEquals(1, stream.available());
     }
 
     @Test
