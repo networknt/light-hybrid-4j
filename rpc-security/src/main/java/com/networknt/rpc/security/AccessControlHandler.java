@@ -4,11 +4,13 @@ import com.networknt.access.AccessControlConfig;
 import com.networknt.config.JsonMapper;
 import com.networknt.handler.Handler;
 import com.networknt.handler.MiddlewareHandler;
+import com.networknt.handler.RequestPathValidator;
 import com.networknt.http.HttpMethod;
 import com.networknt.httpstring.AttachmentConstants;
 import com.networknt.rule.RuleConstants;
 import com.networknt.rule.RuleExecutor;
 import com.networknt.service.SingletonServiceFactory;
+import com.networknt.security.UnifiedSecurityConfig;
 import com.networknt.utility.Constants;
 import io.undertow.Handlers;
 import io.undertow.server.HttpHandler;
@@ -23,6 +25,7 @@ import java.util.Map;
 
 public class AccessControlHandler implements MiddlewareHandler {
     static final Logger logger = LoggerFactory.getLogger(AccessControlHandler.class);
+    static final String REQUEST_PATH_DENIED = "ERR10098";
     static final String ACCESS_CONTROL_ERROR = "ERR10067";
     static final String ACCESS_CONTROL_MISSING = "ERR10069";
     static final String STARTUP_HOOK_NOT_LOADED = "ERR11019";
@@ -40,11 +43,16 @@ public class AccessControlHandler implements MiddlewareHandler {
     @Override
     @SuppressWarnings("unchecked")
     public void handleRequest(final HttpServerExchange exchange) throws Exception {
+        if (RequestPathValidator.hasDotSegment(exchange)) {
+            setExchangeStatus(exchange, RequestPathValidator.AMBIGUOUS_REQUEST_PATH);
+            return;
+        }
         AccessControlConfig config = AccessControlConfig.load();
         if (logger.isDebugEnabled()) logger.debug("AccessControlHandler.handleRequest starts.");
         String reqPath = exchange.getRequestPath();
         // if request path is in the skipPathPrefixes in the config, call the next handler directly to skip the security check.
-        if (config.getSkipPathPrefixes() != null && config.getSkipPathPrefixes().stream().anyMatch(reqPath::startsWith)) {
+        if (config.getSkipPathPrefixes() != null && config.getSkipPathPrefixes().stream()
+                .anyMatch(prefix -> UnifiedSecurityConfig.matchesPathPrefix(reqPath, prefix))) {
             if(logger.isTraceEnabled()) logger.trace("Skip request path base on skipPathPrefixes for {}", reqPath);
             if (logger.isDebugEnabled()) logger.debug("AccessControlHandler.handleRequest ends with path skipped.");
             Handler.next(exchange, next);
@@ -58,7 +66,13 @@ public class AccessControlHandler implements MiddlewareHandler {
         Map<String, Object> ruleEnginePayload = new HashMap<>();
 
         // get the endpoint to look up and execute the applicable access control rules via RuleExecutor.
-        String endpoint = (String) auditInfo.get(Constants.ENDPOINT_STRING);
+        Object value = auditInfo == null ? null : auditInfo.get(Constants.ENDPOINT_STRING);
+        if (!(value instanceof String endpoint) || endpoint.isBlank()) {
+            logger.error("Access denied: cannot resolve endpoint for {} {}",
+                    safeLogValue(String.valueOf(exchange.getRequestMethod())), safeLogValue(reqPath));
+            setExchangeStatus(exchange, REQUEST_PATH_DENIED);
+            return;
+        }
         this.populateRuleEnginePayload(exchange, auditInfo, ruleEnginePayload);
 
         // execute rules using the executor
@@ -120,17 +134,23 @@ public class AccessControlHandler implements MiddlewareHandler {
      * @param httpMethod - httpMethod for request
      * @param ruleEnginePayload - the payload rule engine requires
      */
-    @SuppressWarnings("unchecked")
     protected void addBodyData(HttpServerExchange exchange, HttpMethod httpMethod, Map<String, Object> ruleEnginePayload) {
         if (httpMethod == HttpMethod.POST || httpMethod == HttpMethod.PUT || httpMethod == HttpMethod.PATCH) {
-            Map<String, Object> bodyMap = (Map<String, Object>) exchange.getAttachment(AttachmentConstants.REQUEST_BODY);
-            if(bodyMap != null) {
-                ruleEnginePayload.put("requestBody", bodyMap);
+            Object body = exchange.getAttachment(AttachmentConstants.REQUEST_BODY);
+            if (body != null) {
+                ruleEnginePayload.put("requestBody", body);
             } else if (logger.isTraceEnabled()) {
                 logger.trace("Could not get body from body handler");
             }
 
         }
+    }
+
+    private static String safeLogValue(String value) {
+        if (value == null) return "<missing>";
+        int query = value.indexOf('?');
+        int end = Math.min(query < 0 ? value.length() : query, 512);
+        return value.substring(0, end).replaceAll("[^!-~]", "_");
     }
 
     protected void next(HttpServerExchange exchange) throws Exception {
