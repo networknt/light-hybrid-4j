@@ -1,5 +1,8 @@
 package com.networknt.rpc.security;
 
+import com.networknt.access.AccessControlConfig;
+import com.networknt.config.Config;
+import com.networknt.security.SecurityConfig;
 import com.networknt.rule.Rule;
 import com.networknt.rule.RuleExecutor;
 import com.networknt.service.SingletonServiceFactory;
@@ -14,6 +17,7 @@ import org.junit.jupiter.api.Test;
 import java.nio.ByteBuffer;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import io.undertow.util.AttachmentKey;
 
@@ -47,6 +51,61 @@ public class AccessControlHandlerTest {
         }
 
         Assertions.assertEquals(403, exchange.getStatusCode());
+    }
+
+    @Test
+    void accessSkipsOnlyWholeSegments() throws Exception {
+        var config = AccessControlConfig.load();
+        var saved = config.getSkipPathPrefixes();
+        var results = new java.util.ArrayList<String>();
+        var handler = new AccessControlHandler() {
+            @Override
+            public void setExchangeStatus(HttpServerExchange exchange, String code, Object... args) {
+                results.add(code);
+            }
+        };
+        handler.setNext(exchange -> results.add("skipped"));
+        try {
+            config.setSkipPathPrefixes(List.of("/health", "/metrics/"));
+            for (String path : List.of("/health", "/health/live", "/metrics/data", "/health-admin", "/metrics", "/other")) {
+                var exchange = new HttpServerExchange(createDummyConnection());
+                exchange.setRequestMethod(new HttpString("GET")).setRequestPath(path);
+                handler.handleRequest(exchange);
+            }
+            config.setSkipPathPrefixes(List.of(""));
+            var other = new HttpServerExchange(createDummyConnection());
+            other.setRequestMethod(new HttpString("GET")).setRequestPath("/other");
+            handler.handleRequest(other);
+            Assertions.assertEquals(List.of("skipped", "skipped", "skipped",
+                    "ERR10098", "ERR10098", "ERR10098", "ERR10098"), results);
+        } finally {
+            config.setSkipPathPrefixes(saved);
+        }
+    }
+
+    @Test
+    void jwtSkipsOnlyWholeSegments() {
+        var config = Config.getInstance();
+        var saved = config.getJsonMapConfig(SecurityConfig.CONFIG_NAME);
+        var settings = new HashMap<>(saved);
+        settings.put("skipPathPrefixes", List.of("/health", "/metrics/"));
+        try {
+            config.putInConfigCache(SecurityConfig.CONFIG_NAME, settings);
+            var handler = new HybridJwtVerifyHandler();
+            var request = new HttpServerExchange(createDummyConnection());
+            Assertions.assertTrue(handler.isSkipAuth(request.setRequestPath("/health")));
+            Assertions.assertTrue(handler.isSkipAuth(request.setRequestPath("/health/live")));
+            Assertions.assertTrue(handler.isSkipAuth(request.setRequestPath("/metrics/data")));
+            Assertions.assertFalse(handler.isSkipAuth(request.setRequestPath("/health-admin")));
+            Assertions.assertFalse(handler.isSkipAuth(request.setRequestPath("/metrics")));
+            var blank = new HashMap<>(settings);
+            blank.put("skipPathPrefixes", List.of(""));
+            config.putInConfigCache(SecurityConfig.CONFIG_NAME, blank);
+            Assertions.assertFalse(new HybridJwtVerifyHandler().isSkipAuth(request.setRequestPath("/other")));
+        } finally {
+            config.putInConfigCache(SecurityConfig.CONFIG_NAME, saved);
+            SecurityConfig.load();
+        }
     }
 
     @Test

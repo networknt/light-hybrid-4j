@@ -4,6 +4,7 @@ import com.networknt.httpstring.AttachmentConstants;
 import com.networknt.security.AbstractJwtVerifyHandler;
 import com.networknt.security.JwtVerifier;
 import com.networknt.security.SecurityConfig;
+import com.networknt.security.UnifiedSecurityConfig;
 import com.networknt.utility.Constants;
 import io.undertow.server.HttpServerExchange;
 import org.slf4j.Logger;
@@ -26,7 +27,8 @@ public class HybridJwtVerifyHandler extends AbstractJwtVerifyHandler {
     public boolean isSkipAuth(HttpServerExchange exchange) {
         // check if the request path is in the skipPathPrefixes list
         String reqPath = exchange.getRequestPath();
-        if (config.getSkipPathPrefixes() != null && config.getSkipPathPrefixes().stream().anyMatch(reqPath::startsWith)) {
+        if (config.getSkipPathPrefixes() != null && config.getSkipPathPrefixes().stream()
+                .anyMatch(prefix -> UnifiedSecurityConfig.matchesPathPrefix(reqPath, prefix))) {
             if(logger.isTraceEnabled()) logger.trace("Skip auth base on skipPathPrefixes for {}", reqPath);
             return true;
         }
