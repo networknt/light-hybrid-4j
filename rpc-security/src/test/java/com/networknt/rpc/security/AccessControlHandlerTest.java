@@ -7,8 +7,7 @@ import com.networknt.config.Config;
 import com.networknt.http.HttpMethod;
 import com.networknt.httpstring.AttachmentConstants;
 import com.networknt.security.SecurityConfig;
-import com.networknt.rule.Rule;
-import com.networknt.rule.RuleCondition;
+import com.networknt.rule.RuleConfig;
 import com.networknt.rule.RuleExecutor;
 import com.networknt.service.SingletonServiceFactory;
 import com.networknt.utility.Constants;
@@ -275,32 +274,49 @@ public class AccessControlHandlerTest {
     }
 
     @Test
-    void startupFlagsLegacyEnvelopePathsForReview() {
+    void flagsAssignedEnvelopePathsAtStartupAndAfterReload() throws Exception {
         var executor = SingletonServiceFactory.getBean(RuleExecutor.class);
-        var saved = executor.getRules();
+        var config = Config.getInstance();
+        var saved = config.getJsonMapConfig(RuleConfig.CONFIG_NAME);
         var logger = (ch.qos.logback.classic.Logger) AccessControlHandler.logger;
         var logs = new ListAppender<ILoggingEvent>();
         logs.start();
         logger.addAppender(logs);
         try {
-            var rules = new HashMap<String, Rule>();
-            for (String path : List.of("requestBody.data.x", "requestBody.params.x", "requestBody.database")) {
-                var condition = new RuleCondition();
-                condition.setPropertyPath(path);
-                var rule = new Rule();
-                rule.setRuleType("req-acc");
-                rule.setConditions(List.of(condition));
-                rules.put(path, rule);
+            var rules = new HashMap<String, Object>();
+            for (String id : List.of("data", "params", "database")) {
+                rules.put(id, Map.of("ruleId", id, "ruleType", "res-acc",
+                        "conditions", List.of(Map.of("conditionId", "check", "operatorCode", "isNull",
+                                "propertyPath", "requestBody." + id + ".x", "index", 1)),
+                        "conditionExpression", "check"));
             }
-            executor.setRules(rules);
-            new AccessControlHandler();
-            Assertions.assertEquals(2, logs.list.stream()
-                    .filter(event -> event.getFormattedMessage().startsWith("Review hybrid access rule ")).count());
+            config.putInConfigCache(RuleConfig.CONFIG_NAME, Map.of(RuleConfig.RULE_BODIES, rules,
+                    RuleConfig.ENDPOINT_RULES, Map.of("one", Map.of("req-acc", List.of("data", "database")),
+                            "two", Map.of("req-acc", List.of("data"), "res-acc", List.of("params")))));
+            var handler = new AccessControlHandler();
+            handler.setNext(exchange -> {});
+            Assertions.assertEquals(List.of("data"), warnedIds(logs));
+
+            config.putInConfigCache(RuleConfig.CONFIG_NAME, Map.of(RuleConfig.RULE_BODIES, rules,
+                    RuleConfig.ENDPOINT_RULES, Map.of("one", Map.of("req-acc", List.of(Map.of("ruleId", "params"))))));
+            for (int i = 0; i < 2; i++) {
+                var request = new HttpServerExchange(createDummyConnection());
+                request.setRequestMethod(new HttpString("POST")).setRequestPath("/api/json");
+                request.putAttachment(AttachmentConstants.AUDIT_INFO, Map.of(Constants.ENDPOINT_STRING, "one"));
+                handler.handleRequest(request);
+            }
+            Assertions.assertEquals(List.of("data", "params"), warnedIds(logs));
         } finally {
-            executor.setRules(saved);
+            config.putInConfigCache(RuleConfig.CONFIG_NAME, saved);
+            executor.getEndpointRules();
             logger.detachAppender(logs);
             logs.stop();
         }
+    }
+
+    private static List<String> warnedIds(ListAppender<ILoggingEvent> logs) {
+        return logs.list.stream().filter(event -> event.getMessage().startsWith("Review hybrid access rule "))
+                .map(event -> (String) event.getArgumentArray()[0]).toList();
     }
 
     @Test

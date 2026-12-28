@@ -7,6 +7,8 @@ import com.networknt.handler.MiddlewareHandler;
 import com.networknt.handler.RequestPathValidator;
 import com.networknt.http.HttpMethod;
 import com.networknt.httpstring.AttachmentConstants;
+import com.networknt.rule.Rule;
+import com.networknt.rule.RuleAssignment;
 import com.networknt.rule.RuleConstants;
 import com.networknt.rule.RuleExecutor;
 import com.networknt.service.SingletonServiceFactory;
@@ -21,6 +23,7 @@ import org.slf4j.LoggerFactory;
 
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -43,25 +46,51 @@ public class AccessControlHandler implements MiddlewareHandler {
             logger.info("AccessControlHandler is loaded.");
     }
 
-    // Real service fields can also be named data or params. Warn without rewriting the rule.
+    // The standard executor replaces these maps when it accepts a configuration reload.
+    private record InspectedRules(Map<?, ?> assignments, Map<?, ?> rules) {}
+    private volatile InspectedRules inspected;
+
     private void warnOnEnvelopePaths() {
         if (ruleExecutor == null) return;
+        var assignments = ruleExecutor.getEndpointRules();
         var rules = ruleExecutor.getRules();
-        if (rules == null) return;
-        rules.forEach((id, rule) -> {
-            if (rule == null || !REQUEST_ACCESS.equals(rule.getRuleType()) || rule.getConditions() == null) return;
-            for (var condition : rule.getConditions()) {
-                if (condition == null) continue;
-                String path = condition.getPropertyPath();
-                if (path != null && (path.startsWith("requestBody.data.") || path.startsWith("requestBody.params.")
-                        || path.equals("requestBody.data") || path.equals("requestBody.params"))) {
-                    logger.warn("Review hybrid access rule {} for an RPC envelope path. "
-                            + "requestBody now contains the service data. Missing fields may pass negative conditions.",
-                            safeLogValue(id));
-                    break;
+        var previous = inspected;
+        if (previous != null && previous.assignments() == assignments && previous.rules() == rules) return;
+        synchronized (this) {
+            if (inspected != previous) return;
+            if (assignments != null && rules != null) {
+                var ids = new HashSet<String>();
+                for (var endpoint : assignments.values()) {
+                    if (endpoint instanceof Map<?, ?> types && types.get(REQUEST_ACCESS) instanceof List<?> assigned) {
+                        for (var assignment : assigned) {
+                            try {
+                                ids.add(RuleAssignment.ruleId(assignment));
+                            } catch (IllegalArgumentException ignored) {
+                                // Leave malformed assignments to the executor.
+                            }
+                        }
+                    }
                 }
+                for (String id : ids) warnOnEnvelopePath(id, rules.get(id));
             }
-        });
+            inspected = new InspectedRules(assignments, rules);
+        }
+    }
+
+    // Real service fields can also be named data or params. Warn without rewriting the rule.
+    private static void warnOnEnvelopePath(String id, Rule rule) {
+        if (rule == null || rule.getConditions() == null) return;
+        for (var condition : rule.getConditions()) {
+            if (condition == null) continue;
+            String path = condition.getPropertyPath();
+            if (path != null && (path.startsWith("requestBody.data.") || path.startsWith("requestBody.params.")
+                    || path.equals("requestBody.data") || path.equals("requestBody.params"))) {
+                logger.warn("Review hybrid access rule {} for an RPC envelope path. "
+                        + "requestBody now contains the service data. Missing fields may pass negative conditions.",
+                        safeLogValue(id));
+                break;
+            }
+        }
     }
 
     private static HttpMethod resolveMethod(HttpServerExchange exchange) {
@@ -140,6 +169,7 @@ public class AccessControlHandler implements MiddlewareHandler {
             setExchangeStatus(exchange, STARTUP_HOOK_NOT_LOADED, "RuleExecutor");
             return;
         }
+        warnOnEnvelopePaths();
         Map<String, Object> result = ruleExecutor.executeRules(endpoint, REQUEST_ACCESS, ruleEnginePayload);
         if (unavailable && ruleEnginePayload.bodyRead) {
             logger.warn("Access denied: access rule requires structured RPC data");
