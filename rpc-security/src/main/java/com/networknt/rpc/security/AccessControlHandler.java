@@ -22,6 +22,7 @@ import org.slf4j.LoggerFactory;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 public class AccessControlHandler implements MiddlewareHandler {
@@ -37,8 +38,57 @@ public class AccessControlHandler implements MiddlewareHandler {
     public AccessControlHandler() {
         AccessControlConfig.load();
         ruleExecutor = SingletonServiceFactory.getBean(RuleExecutor.class);
+        warnOnEnvelopePaths();
         if (logger.isInfoEnabled())
             logger.info("AccessControlHandler is loaded.");
+    }
+
+    // Real service fields can also be named data or params. Warn without rewriting the rule.
+    private void warnOnEnvelopePaths() {
+        if (ruleExecutor == null) return;
+        var rules = ruleExecutor.getRules();
+        if (rules == null) return;
+        rules.forEach((id, rule) -> {
+            if (rule == null || !REQUEST_ACCESS.equals(rule.getRuleType()) || rule.getConditions() == null) return;
+            for (var condition : rule.getConditions()) {
+                if (condition == null) continue;
+                String path = condition.getPropertyPath();
+                if (path != null && (path.startsWith("requestBody.data.") || path.startsWith("requestBody.params.")
+                        || path.equals("requestBody.data") || path.equals("requestBody.params"))) {
+                    logger.warn("Review hybrid access rule {} for an RPC envelope path. "
+                            + "requestBody now contains the service data. Missing fields may pass negative conditions.",
+                            safeLogValue(id));
+                    break;
+                }
+            }
+        });
+    }
+
+    private static HttpMethod resolveMethod(HttpServerExchange exchange) {
+        return HttpMethod.resolve(exchange.getRequestMethod().toString().toUpperCase(Locale.ROOT));
+    }
+
+    // Standard rules can run in parallel and resolve property paths directly on the supplied map.
+    private static final class RulePayload extends HashMap<String, Object> {
+        private volatile boolean bodyRead;
+
+        @Override
+        public Object get(Object key) {
+            if ("requestBody".equals(key)) bodyRead = true;
+            return super.get(key);
+        }
+
+        @Override
+        public Object getOrDefault(Object key, Object fallback) {
+            if ("requestBody".equals(key)) bodyRead = true;
+            return super.getOrDefault(key, fallback);
+        }
+
+        @Override
+        public boolean containsKey(Object key) {
+            if ("requestBody".equals(key)) bodyRead = true;
+            return super.containsKey(key);
+        }
     }
 
     @Override
@@ -64,7 +114,7 @@ public class AccessControlHandler implements MiddlewareHandler {
 
         // This map is the input for the rule. For different req-acc access control rules, the input might be different.
         // so we just put as many objects into the map in case the rule needs it for the access control calculation.
-        Map<String, Object> ruleEnginePayload = new HashMap<>();
+        RulePayload ruleEnginePayload = new RulePayload();
 
         // get the endpoint to look up and execute the applicable access control rules via RuleExecutor.
         Object value = auditInfo == null ? null : auditInfo.get(Constants.ENDPOINT_STRING);
@@ -74,12 +124,13 @@ public class AccessControlHandler implements MiddlewareHandler {
             setExchangeStatus(exchange, REQUEST_PATH_DENIED);
             return;
         }
-        Object data = requestData(exchange, auditInfo);
-        if (data != null && !(data instanceof Map<?, ?> || data instanceof List<?>)) {
-            logger.warn("Access denied: unstructured RPC request data");
+        if (resolveMethod(exchange) == null) {
+            logger.warn("Access denied: unsupported HTTP method {}", safeLogValue(exchange.getRequestMethod().toString()));
             setExchangeStatus(exchange, ACCESS_CONTROL_ERROR, endpoint);
             return;
         }
+        Object data = requestData(exchange, auditInfo);
+        boolean unavailable = data != null && !(data instanceof Map<?, ?> || data instanceof List<?>);
         this.populateRuleEnginePayload(exchange, auditInfo, ruleEnginePayload);
 
         // execute rules using the executor
@@ -90,6 +141,11 @@ public class AccessControlHandler implements MiddlewareHandler {
             return;
         }
         Map<String, Object> result = ruleExecutor.executeRules(endpoint, REQUEST_ACCESS, ruleEnginePayload);
+        if (unavailable && ruleEnginePayload.bodyRead) {
+            logger.warn("Access denied: access rule requires structured RPC data");
+            setExchangeStatus(exchange, ACCESS_CONTROL_ERROR, endpoint);
+            return;
+        }
         if (result == null) {
             if (config.isDefaultDeny()) {
                 logger.error("Access control rule is missing and default deny is true for endpoint {}", endpoint);
@@ -118,7 +174,7 @@ public class AccessControlHandler implements MiddlewareHandler {
      */
     protected void populateRuleEnginePayload(HttpServerExchange exchange, Map<String, Object> auditInfo, Map<String, Object> ruleEnginePayload) {
         HeaderMap requestHeaders = exchange.getRequestHeaders();
-        HttpMethod httpMethod = HttpMethod.resolve(exchange.getRequestMethod().toString());
+        HttpMethod httpMethod = resolveMethod(exchange);
         Map<String, Deque<String>> queryParameters = exchange.getQueryParameters();
         Map<String, Deque<String>> pathParameters = exchange.getPathParameters();
 
