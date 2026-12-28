@@ -290,12 +290,18 @@ public class AccessControlHandlerTest {
                                 "propertyPath", "requestBody." + id + ".x", "index", 1)),
                         "conditionExpression", "check"));
             }
+            for (String id : List.of("expression", "literal")) {
+                var value = Map.of("conditionValue", "requestBody.data.ownerId", "expression", id.equals("expression"));
+                rules.put(id, Map.of("ruleId", id, "conditions", List.of(Map.of("conditionId", "check",
+                        "operatorCode", "notEquals", "propertyPath", "auditInfo.user_id", "index", 1,
+                        "conditionValues", List.of(value))), "conditionExpression", "check"));
+            }
             config.putInConfigCache(RuleConfig.CONFIG_NAME, Map.of(RuleConfig.RULE_BODIES, rules,
-                    RuleConfig.ENDPOINT_RULES, Map.of("one", Map.of("req-acc", List.of("data", "database")),
+                    RuleConfig.ENDPOINT_RULES, Map.of("one", Map.of("req-acc", List.of("data", "database", "expression", "literal")),
                             "two", Map.of("req-acc", List.of("data"), "res-acc", List.of("params")))));
             var handler = new AccessControlHandler();
             handler.setNext(exchange -> {});
-            Assertions.assertEquals(List.of("data"), warnedIds(logs));
+            Assertions.assertEquals(List.of("data", "expression"), warnedIds(logs));
 
             config.putInConfigCache(RuleConfig.CONFIG_NAME, Map.of(RuleConfig.RULE_BODIES, rules,
                     RuleConfig.ENDPOINT_RULES, Map.of("one", Map.of("req-acc", List.of(Map.of("ruleId", "params"))))));
@@ -305,7 +311,7 @@ public class AccessControlHandlerTest {
                 request.putAttachment(AttachmentConstants.AUDIT_INFO, Map.of(Constants.ENDPOINT_STRING, "one"));
                 handler.handleRequest(request);
             }
-            Assertions.assertEquals(List.of("data", "params"), warnedIds(logs));
+            Assertions.assertEquals(List.of("data", "expression", "params"), warnedIds(logs));
         } finally {
             config.putInConfigCache(RuleConfig.CONFIG_NAME, saved);
             executor.getEndpointRules();
@@ -316,7 +322,7 @@ public class AccessControlHandlerTest {
 
     private static List<String> warnedIds(ListAppender<ILoggingEvent> logs) {
         return logs.list.stream().filter(event -> event.getMessage().startsWith("Review hybrid access rule "))
-                .map(event -> (String) event.getArgumentArray()[0]).toList();
+                .map(event -> (String) event.getArgumentArray()[0]).sorted().toList();
     }
 
     @Test
