@@ -82,15 +82,20 @@ public class AccessControlHandler implements MiddlewareHandler {
         if (rule == null || rule.getConditions() == null) return;
         for (var condition : rule.getConditions()) {
             if (condition == null) continue;
-            String path = condition.getPropertyPath();
-            if (path != null && (path.startsWith("requestBody.data.") || path.startsWith("requestBody.params.")
-                    || path.equals("requestBody.data") || path.equals("requestBody.params"))) {
+            var values = condition.getConditionValues();
+            if (isEnvelopePath(condition.getPropertyPath()) || (values != null && values.stream()
+                    .anyMatch(value -> value != null && value.isExpression() && isEnvelopePath(value.getConditionValue())))) {
                 logger.warn("Review hybrid access rule {} for an RPC envelope path. "
                         + "requestBody now contains the service data. Missing fields may pass negative conditions.",
                         safeLogValue(id));
                 break;
             }
         }
+    }
+
+    private static boolean isEnvelopePath(String path) {
+        return path != null && (path.startsWith("requestBody.data.") || path.startsWith("requestBody.params.")
+                || path.equals("requestBody.data") || path.equals("requestBody.params"));
     }
 
     private static HttpMethod resolveMethod(HttpServerExchange exchange) {
