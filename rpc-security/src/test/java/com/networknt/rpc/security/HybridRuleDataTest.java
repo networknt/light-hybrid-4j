@@ -49,7 +49,9 @@ class HybridRuleDataTest {
                         int expected = blocked ? 403 : 200;
                         for (String type : new String[]{"application/json", "text/plain"}) {
                             var post = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(5))
-                                    .header("Content-Type", type).POST(HttpRequest.BodyPublishers.ofString(message)).build();
+                                    .header("Content-Type", type)
+                                    .method(type.equals("text/plain") ? "post" : "POST",
+                                            HttpRequest.BodyPublishers.ofString(message)).build();
                             assertEquals(expected, client.send(post, HttpResponse.BodyHandlers.discarding()).statusCode());
                         }
                         var cmd = URLEncoder.encode(message, StandardCharsets.UTF_8);

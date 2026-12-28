@@ -1,11 +1,14 @@
 package com.networknt.rpc.security;
 
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.networknt.access.AccessControlConfig;
 import com.networknt.config.Config;
 import com.networknt.http.HttpMethod;
 import com.networknt.httpstring.AttachmentConstants;
 import com.networknt.security.SecurityConfig;
 import com.networknt.rule.Rule;
+import com.networknt.rule.RuleCondition;
 import com.networknt.rule.RuleExecutor;
 import com.networknt.service.SingletonServiceFactory;
 import com.networknt.utility.Constants;
@@ -269,6 +272,65 @@ public class AccessControlHandlerTest {
             Assertions.assertEquals(403, request.getStatusCode());
         }
         Assertions.assertEquals(1, stream.available());
+    }
+
+    @Test
+    void startupFlagsLegacyEnvelopePathsForReview() {
+        var executor = SingletonServiceFactory.getBean(RuleExecutor.class);
+        var saved = executor.getRules();
+        var logger = (ch.qos.logback.classic.Logger) AccessControlHandler.logger;
+        var logs = new ListAppender<ILoggingEvent>();
+        logs.start();
+        logger.addAppender(logs);
+        try {
+            var rules = new HashMap<String, Rule>();
+            for (String path : List.of("requestBody.data.x", "requestBody.params.x", "requestBody.database")) {
+                var condition = new RuleCondition();
+                condition.setPropertyPath(path);
+                var rule = new Rule();
+                rule.setRuleType("req-acc");
+                rule.setConditions(List.of(condition));
+                rules.put(path, rule);
+            }
+            executor.setRules(rules);
+            new AccessControlHandler();
+            Assertions.assertEquals(2, logs.list.stream()
+                    .filter(event -> event.getFormattedMessage().startsWith("Review hybrid access rule ")).count());
+        } finally {
+            executor.setRules(saved);
+            logger.detachAppender(logs);
+            logs.stop();
+        }
+    }
+
+    @Test
+    void customChainAllowsUnusedStreamsAndNormalizesMethods() throws Exception {
+        var config = AccessControlConfig.load();
+        boolean saved = config.isDefaultDeny();
+        var results = new java.util.ArrayList<String>();
+        var handler = new AccessControlHandler() {
+            @Override
+            public void setExchangeStatus(HttpServerExchange exchange, String code, Object... args) {
+                results.add(code);
+            }
+        };
+        handler.setNext(exchange -> results.add("allowed"));
+        var stream = new ByteArrayInputStream(new byte[]{1});
+        try {
+            config.setDefaultDeny(false);
+            for (String method : List.of("post", "GET", "UNKNOWN")) {
+                var request = new HttpServerExchange(createDummyConnection());
+                request.setRequestMethod(new HttpString(method)).setRequestPath("/api/json");
+                String endpoint = method.equals("GET") ? "unknown" : "lightapi.net/service/dummy/0.1.0";
+                request.putAttachment(AttachmentConstants.AUDIT_INFO, Map.of(Constants.ENDPOINT_STRING, endpoint));
+                request.putAttachment(AttachmentConstants.REQUEST_BODY, stream);
+                handler.handleRequest(request);
+            }
+            Assertions.assertEquals(List.of("allowed", "allowed", "ERR10067"), results);
+            Assertions.assertEquals(1, stream.available());
+        } finally {
+            config.setDefaultDeny(saved);
+        }
     }
 
     @Test
