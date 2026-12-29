@@ -1,6 +1,7 @@
 package com.networknt.rpc.security;
 
 import com.networknt.config.Config;
+import com.networknt.security.AbstractJwtVerifyHandler;
 import com.networknt.security.SecurityConfig;
 import io.undertow.Undertow;
 import org.junit.jupiter.api.Test;
@@ -26,8 +27,10 @@ class HybridJwtVerifyHandlerTest {
     void rejectsDotSegmentsBeforeEvaluatingSkipRules() throws Exception {
         var config = Config.getInstance();
         var saved = config.getJsonMapConfig(SecurityConfig.CONFIG_NAME);
+        var savedHandlerConfig = AbstractJwtVerifyHandler.config;
+        var savedJwtVerifier = AbstractJwtVerifyHandler.jwtVerifier;
         var settings = new HashMap<>(saved);
-        settings.put("skipPathPrefixes", List.of("/"));
+        settings.put("skipPathPrefixes", List.of("/fixtures"));
         try {
             config.putInConfigCache(SecurityConfig.CONFIG_NAME, settings);
             var jwt = spy(new HybridJwtVerifyHandler());
@@ -52,11 +55,15 @@ class HybridJwtVerifyHandlerTest {
                 verify(jwt, never()).isSkipAuth(any());
                 assertEquals(0, downstreamCalls.get());
 
-                for (String path : List.of("/.well-known", "/file.txt")) {
+                for (String path : List.of("/fixtures/.well-known", "/fixtures/file.txt")) {
                     var response = get(client, baseUrl, path);
                     assertEquals(200, response.statusCode(), path);
                     assertEquals("forwarded", response.body(), path);
                 }
+
+                var unauthorized = get(client, baseUrl, "/file.txt");
+                assertEquals(401, unauthorized.statusCode());
+                assertEquals("ERR10002", config.getMapper().readTree(unauthorized.body()).path("code").asText());
                 assertEquals(2, downstreamCalls.get());
             } finally {
                 server.stop();
@@ -64,6 +71,8 @@ class HybridJwtVerifyHandlerTest {
         } finally {
             config.putInConfigCache(SecurityConfig.CONFIG_NAME, saved);
             SecurityConfig.load();
+            AbstractJwtVerifyHandler.config = savedHandlerConfig;
+            AbstractJwtVerifyHandler.jwtVerifier = savedJwtVerifier;
         }
     }
 
